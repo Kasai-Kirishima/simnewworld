@@ -34,8 +34,11 @@ export function createSpecies(template, name = template.label, parentId = null, 
   };
 }
 
-export function seedSpeciesPopulation(species, map) {
+export function seedSpeciesPopulation(species, map, selectedRegions = null, amount = 30) {
+  if (species.kind === 'algae') species.habitat = 'water';
+  const selected = selectedRegions == null ? null : new Set(selectedRegions.map(Number));
   species.populations = Array.from({ length: REGION_COUNT }, (_, i) => {
+    if (selected && !selected.has(i)) return 0;
     const x = i % REGIONS_X;
     const y = Math.floor(i / REGIONS_X);
     const cellX = Math.floor(((x + 0.5) / REGIONS_X) * map.width);
@@ -44,8 +47,11 @@ export function seedSpeciesPopulation(species, map) {
     const suitable = species.habitat === 'both'
       || (species.habitat === 'water' && water)
       || (species.habitat === 'land' && !water);
-    return suitable ? Math.round(3 + Math.random() * 6) : 0;
+    return suitable ? 1 : 0;
   });
+  const count = species.populations.filter(value => value > 0).length;
+  const perRegion = count ? Math.max(1, Math.floor(amount / count)) : 0;
+  species.populations = species.populations.map(value => value > 0 ? perRegion : 0);
   species.totalPopulation = species.populations.reduce((a, b) => a + b, 0);
 }
 
@@ -91,10 +97,12 @@ function environmentForRegion(world, index) {
 }
 
 function suitability(species, env) {
-  if (species.habitat === 'water' && !env.water) return 0.025;
-  if (species.habitat === 'land' && env.water) return 0.015;
+  if (species.kind === 'algae' && !env.water) return 0;
+  if (species.habitat === 'water' && !env.water && !(species.traits?.waterAdaptation > 0.9)) return 0;
+  if (species.habitat === 'land' && env.water) return 0;
   const tempRange = species.kind === 'algae' ? 38 : 31;
-  const tempFit = Math.max(0.08, 1 - Math.abs(env.temp - 17) / tempRange);
+  const coldTolerance = Number(species.traits?.coldTolerance || 0);
+  const tempFit = Math.max(0.08, 1 - Math.max(0, Math.abs(env.temp - 17) - coldTolerance * 12) / tempRange);
   const latitudeFit = species.kind === 'algae' ? 1 : clamp(1.08 - env.latitude * 0.16, 0.72, 1.08);
   return Math.max(0.03, tempFit * env.nutrients * latitudeFit);
 }
@@ -110,13 +118,13 @@ function buildFoodFields(world) {
   for (const species of world.species) {
     if (species.extinct) continue;
     const diet = species.traits?.diet || 'omnivore';
-    const isPlant = species.category === 'Растения' || diet === 'photosynthesis';
+    const isPlant = species.category === 'Растения' || species.category === 'Грибы' || diet === 'photosynthesis' || diet === 'decomposer';
     const isAnimal = species.category === 'Животные' || species.category === 'Разумные';
     for (let i = 0; i < REGION_COUNT; i++) {
       const population = species.populations[i] || 0;
       if (isPlant) fields.plants[i] += population;
       if (isAnimal) fields.animals[i] += population;
-      if (diet === 'herbivore') fields.herbivores[i] += population;
+      if (diet === 'herbivore' || diet === 'decomposer') fields.herbivores[i] += population;
       if (diet === 'omnivore') fields.omnivores[i] += population;
       if (diet === 'carnivore') fields.carnivores[i] += population;
     }
@@ -290,14 +298,15 @@ function mutateColor(hex) {
 
 function maybeEvolve(world, species, days) {
   if (!world.simSettings.mutations || species.totalPopulation < 100 || world.species.length >= MAX_SPECIES) return;
-  const chance = 0.00016 * Math.max(0, world.simSettings.evolutionRate || 0)
-    * days * Math.min(2, species.totalPopulation / 450);
+  const evolutionScale = Math.max(0, Number(world.simSettings.evolutionRate ?? 1));
+  if (species.totalPopulation < 900 || (world.clockHours / DAY - (species.lastEvolutionDay ?? 0)) < 1200) return;
+  const chance = 0.000004 * evolutionScale * days * Math.min(1.5, species.totalPopulation / 5000);
   if (Math.random() > chance) return;
 
   const child = {
     ...structuredClone(species),
     id: randomId('sp'),
-    name: `${species.name} ${species.generation + 1}`,
+    name: `${species.name} ${['minor','nova','silva','forma','vividus','altus'][Math.floor(Math.random()*6)]}`, 
     parentId: species.id,
     generation: species.generation + 1,
     createdAtDay: world.clockHours / DAY,
@@ -323,6 +332,8 @@ function maybeEvolve(world, species, days) {
   for (let i = 0; i < species.populations.length; i++) species.populations[i] -= child.populations[i];
   species.totalPopulation = Math.max(0, species.totalPopulation - child.totalPopulation);
   species.mutations++;
+  species.lastEvolutionDay = world.clockHours / DAY;
+  child.lastEvolutionDay = world.clockHours / DAY;
   world.species.push(child);
   world.events.unshift({ day: world.clockHours / DAY, title: 'Появилась новая ветвь', text: `От вида «${species.name}» отделилась популяция «${child.name}».` });
 }

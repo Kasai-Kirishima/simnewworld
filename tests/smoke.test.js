@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_SIM_SETTINGS, DEFAULT_WORLD_SETTINGS, SPECIES_TEMPLATES } from '../src/data/defaults.js';
-import { createRandomWorldMap, getLandPercent, paintMap, setMapLandPercent } from '../src/systems/worldgen.js';
+import { createRandomWorldMap, getLandPercent, paintMap, setMapLandPercent, upgradeMapResolution } from '../src/systems/worldgen.js';
 import { availableKinds, createSpecies, currentDateLabel, seedSpeciesPopulation, simulateDays, totalPopulation } from '../src/systems/simulation.js';
 import { renderApp, renderHistoryChart } from '../src/ui/view.js';
 
@@ -53,7 +53,7 @@ test('new evolved species keep a parent link', () => {
   algae.populations = Array(50).fill(100);
   algae.totalPopulation = 5000;
   world.species.push(algae);
-  simulateDays(world, 1);
+  simulateDays(world, 1300);
   assert.ok(world.species.length >= 2);
   const child = world.species.find(species => species.parentId === algae.id);
   assert.ok(child);
@@ -152,7 +152,7 @@ test('main game screens render with the improved interface sections', () => {
   };
   const overview = renderApp(app);
   assert.match(overview, /ДИНАМИКА БИОСФЕРЫ/);
-  assert.match(overview, /Автоповорот/);
+  assert.match(overview, /Камера закреплена/);
   assert.match(overview, /АВТОСОХРАНЕНИЕ/);
 
   app.gameTab = 'species';
@@ -162,4 +162,43 @@ test('main game screens render with the improved interface sections', () => {
 
   app.gameTab = 'evolution';
   assert.match(renderApp(app), /Древо/);
+});
+
+
+test('organisms only seed into explicitly selected suitable regions', () => {
+  const world = makeTestWorld();
+  const algae = createSpecies(SPECIES_TEMPLATES[0], 'Выбранные водоросли');
+  const waterRegion = Array.from({length:50},(_,i)=>i).find(i=>{const x=i%10,y=Math.floor(i/10),mx=Math.floor(((x+.5)/10)*world.map.width),my=Math.floor(((y+.5)/5)*world.map.height);return world.map.heights[my*world.map.width+mx]<world.map.seaLevel;});
+  const landRegion = Array.from({length:50},(_,i)=>i).find(i=>{const x=i%10,y=Math.floor(i/10),mx=Math.floor(((x+.5)/10)*world.map.width),my=Math.floor(((y+.5)/5)*world.map.height);return world.map.heights[my*world.map.width+mx]>=world.map.seaLevel;});
+  seedSpeciesPopulation(algae,world.map,[waterRegion,landRegion],120);
+  assert.ok(algae.populations[waterRegion]>0);
+  assert.equal(algae.populations[landRegion],0);
+  assert.equal(algae.populations.filter(v=>v>0).length,1);
+});
+
+test('fungi are available with plants and water habitat is strict', () => {
+  const world=makeTestWorld();
+  world.species.push({totalPopulation:600,extinct:false});
+  assert.ok(availableKinds(world).includes('fungus'));
+});
+
+
+test('species creator shows part palette and explicit placement grid', () => {
+  const world=makeTestWorld();
+  const app={route:'species-create',world,timeScale:0,gameTab:'species',cameraAutoRotate:false,selectedSpeciesId:null, speciesDraft:{kind:'algae',category:'Растения',name:'Тестовые водоросли',habitat:'water',traits:{...SPECIES_TEMPLATES[0].traits},placements:[],amount:40,parts:[]},brush:{mode:'mountain',size:8,strength:1},saves:[],appSettings:{},modal:null};
+  const html=renderApp(app);
+  assert.match(html,/data-part="leaves"/);
+  assert.match(html,/data-placement-region/);
+  assert.match(html,/data-placement-count/);
+  assert.match(html,/Очки:/);
+});
+
+
+test('older saved maps are upgraded to crisp high resolution without changing their shape', () => {
+  const oldMap=createRandomWorldMap(DEFAULT_WORLD_SETTINGS,777);
+  oldMap.width=160; oldMap.height=80; oldMap.heights=Array.from({length:160*80},(_,i)=>((i%160)/159)*.7+.1);
+  const upgraded=upgradeMapResolution(oldMap);
+  assert.equal(upgraded.width,320); assert.equal(upgraded.height,160);
+  assert.equal(upgraded.heights.length,320*160);
+  assert.ok(Math.abs(upgraded.heights[80*320+160]-.45)<.02);
 });

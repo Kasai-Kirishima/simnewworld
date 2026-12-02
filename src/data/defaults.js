@@ -1,4 +1,4 @@
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 
 export const DEFAULT_WORLD_SETTINGS = {
   gravity: 1.0,
@@ -37,6 +37,11 @@ export const SPECIES_TEMPLATES = [
     description: 'Небольшие наземные растения. Появляются после освоения суши.',
   },
   {
+    kind: 'fungus', label: 'Примитивный гриб', category: 'Грибы', habitat: 'land',
+    traits: { color: '#b59a76', height: 0.28, stems: 1, vision: 0, mobility: 0, social: 0.12, activity: 0.2, lifespan: 420, reproduction: 0.42, diet: 'decomposer' },
+    description: 'Грибной организм, разлагающий органику и возвращающий питательные вещества в почву.',
+  },
+  {
     kind: 'worm', label: 'Мягкотелое существо', category: 'Животные', habitat: 'water',
     traits: { color: '#b86e68', height: 0.12, stems: 0, vision: 0.12, mobility: 0.45, social: 0.08, activity: 0.5, lifespan: 90, reproduction: 0.58, diet: 'herbivore' },
     description: 'Примитивное подвижное существо, питающееся простыми организмами.',
@@ -65,9 +70,9 @@ export const SPECIES_TEMPLATES = [
 
 export const EVOLUTION_UNLOCKS = [
   { at: 0, kinds: ['algae'] },
-  { at: 500, kinds: ['plant'] },
-  { at: 1800, kinds: ['worm'] },
-  { at: 5000, kinds: ['fish', 'insect'] },
-  { at: 14000, kinds: ['mammal'] },
-  { at: 32000, kinds: ['human'] },
+  { at: 500, kinds: ['plant', 'fungus'] },
+  { at: 3500, kinds: ['worm'] },
+  { at: 10000, kinds: ['fish', 'insect'] },
+  { at: 28000, kinds: ['mammal'] },
+  { at: 65000, kinds: ['human'] },
 ];

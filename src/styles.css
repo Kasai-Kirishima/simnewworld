@@ -533,3 +533,49 @@ html.reduced-motion *, html.reduced-motion *::before, html.reduced-motion *::aft
   .planet-tool-button { min-height: 27px; }
   .history-svg { height: 92px; }
 }
+
+
+/* v0.3.0 — clearer, quieter interface and organism workshop */
+:root { --bg:#101820; --bg-deep:#0b1118; --panel:rgba(25,36,47,.96); --panel-solid:#192633; --panel-soft:#223342; --line:rgba(190,207,219,.14); --line-strong:rgba(190,207,219,.27); --text:#edf2f5; --muted:#a7b4bf; --muted2:#7d8c99; --accent:#d0ad75; --accent-strong:#b98e52; --accent-dark:#493b2a; --blue:#7caec4; --gold:#d0ad75; }
+.main-menu-item.primary { border-color:rgba(208,173,117,.48); background:linear-gradient(100deg,rgba(99,74,43,.5),rgba(24,39,50,.92)); }
+.main-menu-item:hover,.brush-option:hover,.brush-option.selected { border-color:rgba(208,173,117,.62); background:rgba(80,65,47,.25); }
+.menu-icon,.brand-mark { color:var(--accent); background:rgba(208,173,117,.1); border-color:rgba(208,173,117,.35); }
+.game-tab.active::after { background:var(--accent); box-shadow:0 0 10px rgba(208,173,117,.35); }
+.game-tab { font-size:11px; }
+.game-tab.active,.game-tab:hover { color:#f4e7d1; }
+.button-primary,.time-button.active,.time-speed.active { color:#1d1a15; border-color:#d0ad75; background:var(--accent); }
+.placement-panel { margin-top:18px; padding:16px; border:1px solid var(--line); border-radius:10px; background:rgba(15,25,34,.75); }
+.placement-panel p,.achievement-intro { color:var(--muted); font-size:11px; line-height:1.6; }
+.placement-grid { display:grid; grid-template-columns:repeat(10,minmax(0,1fr)); gap:5px; margin:12px 0 18px; }
+.placement-cell { position:relative; display:grid; place-items:center; aspect-ratio:1.5; border:1px solid rgba(180,200,210,.18); border-radius:4px; font-size:8px; cursor:pointer; }
+.placement-cell input { position:absolute; opacity:0; pointer-events:none; }
+.placement-cell.water { background:linear-gradient(135deg,#174a66,#246f8d); color:#c7e7f0; }
+.placement-cell.land { background:linear-gradient(135deg,#47634a,#758b58); color:#f1ecd8; }
+.placement-cell.invalid { opacity:.28; cursor:not-allowed; filter:grayscale(.6); }
+.placement-cell.chosen { outline:2px solid var(--accent); outline-offset:1px; box-shadow:0 0 0 3px rgba(208,173,117,.18); }
+.parts-head { display:flex; justify-content:space-between; gap:12px; align-items:center; margin-bottom:12px; }
+.parts-head b { color:var(--accent); font-size:11px; }
+.parts-palette { display:flex; flex-wrap:wrap; gap:8px; }
+.part-chip { display:flex; align-items:center; gap:7px; min-height:38px; padding:7px 10px; border:1px solid var(--line); border-radius:7px; color:var(--text); background:#1b2a37; font-size:10px; cursor:grab; }
+.part-chip span { color:var(--accent); font-size:15px; }
+.part-chip small { color:var(--muted2); }
+.part-chip.active { border-color:var(--accent); background:rgba(208,173,117,.16); }
+.organism-preview { outline:1px dashed rgba(208,173,117,.24); outline-offset:-8px; }
+.achievement-screen { padding:22px; }
+.achievement-screen h2 { margin:8px 0; font:700 24px Manrope,sans-serif; }
+.achievement-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:18px; }
+.achievement-card { display:flex; gap:12px; align-items:center; padding:13px; border:1px solid var(--line); border-radius:9px; background:#172531; opacity:.56; }
+.achievement-card.earned { opacity:1; border-color:rgba(208,173,117,.5); background:rgba(89,69,43,.18); }
+.achievement-icon { display:grid; place-items:center; width:38px; height:38px; border-radius:9px; background:rgba(208,173,117,.12); font-size:20px; }
+.achievement-card b,.achievement-card small,.achievement-card em { display:block; }
+.achievement-card b { font-size:11px; }
+.achievement-card small { margin-top:4px; color:var(--muted); font-size:9px; }
+.achievement-card em { margin-top:6px; color:var(--accent); font-size:8px; font-style:normal; }
+.achievement-total { margin-top:16px; color:var(--muted); font-size:11px; }
+.achievement-total b { color:var(--accent); }
+.immutable-world-card { display:flex; gap:12px; align-items:flex-start; padding:16px; color:var(--muted); }
+.immutable-world-card b,.immutable-world-card small { display:block; }
+.immutable-world-card b { color:var(--text); font-size:12px; }
+.immutable-world-card small { margin-top:6px; max-width:460px; font-size:10px; line-height:1.6; }
+.lock-icon { color:var(--accent); font-size:20px; }
+@media(max-width:900px) { .achievement-grid { grid-template-columns:1fr; } .game-tabs { overflow-x:auto; justify-content:flex-start; } .placement-grid { gap:3px; } }

@@ -1,7 +1,7 @@
 import { DEFAULT_WORLD_SETTINGS } from '../data/defaults.js';
 
-export const MAP_W = 160;
-export const MAP_H = 80;
+export const MAP_W = 320;
+export const MAP_H = 160;
 
 function smoothNoise(x, y, seed) {
   const n = Math.sin((x * 127.1 + y * 311.7 + seed * 74.7)) * 43758.5453;
@@ -49,6 +49,25 @@ export function createRandomWorldMap(settings = DEFAULT_WORLD_SETTINGS, seed = M
 
 export function cloneMap(map) {
   return { width: map.width, height: map.height, heights: [...map.heights], seaLevel: map.seaLevel, seed: map.seed };
+}
+
+export function upgradeMapResolution(map) {
+  if (!map || !map.width || !map.height) return createRandomWorldMap();
+  if (map.width >= MAP_W && map.height >= MAP_H) return map;
+  const source = map.heights;
+  const heights = new Array(MAP_W * MAP_H);
+  for (let y = 0; y < MAP_H; y++) {
+    const sy = (y / (MAP_H - 1)) * (map.height - 1);
+    const y0 = Math.floor(sy), y1 = Math.min(map.height - 1, y0 + 1), fy = sy - y0;
+    for (let x = 0; x < MAP_W; x++) {
+      const sx = (x / (MAP_W - 1)) * (map.width - 1);
+      const x0 = Math.floor(sx), x1 = Math.min(map.width - 1, x0 + 1), fx = sx - x0;
+      const a = source[y0 * map.width + x0] * (1 - fx) + source[y0 * map.width + x1] * fx;
+      const b = source[y1 * map.width + x0] * (1 - fx) + source[y1 * map.width + x1] * fx;
+      heights[y * MAP_W + x] = a * (1 - fy) + b * fy;
+    }
+  }
+  return { ...map, width: MAP_W, height: MAP_H, heights };
 }
 
 export function getLandPercent(map) {
@@ -130,7 +149,7 @@ export function drawMap(canvas, map, settings = DEFAULT_WORLD_SETTINGS) {
   const off = document.createElement('canvas'); off.width = width; off.height = height;
   off.getContext('2d').putImageData(image, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingEnabled = false;
   ctx.drawImage(off, 0, 0, canvas.width, canvas.height);
 }
 

@@ -1,5 +1,5 @@
 import { VERSION, DEFAULT_WORLD_SETTINGS, DEFAULT_SIM_SETTINGS, SPECIES_TEMPLATES } from './data/defaults.js';
-import { createRandomWorldMap, cloneMap, drawMap, paintMap, getLandPercent, setMapLandPercent } from './systems/worldgen.js';
+import { createRandomWorldMap, cloneMap, drawMap, paintMap, getLandPercent, setMapLandPercent, upgradeMapResolution } from './systems/worldgen.js';
 import { createSpecies, seedSpeciesPopulation, availableKinds, simulateDays, currentDateLabel, timeToSeason, totalPopulation } from './systems/simulation.js';
 import { loadSaves, saveWorld, deleteSave, loadAppSettings, saveAppSettings, formatSaveDate } from './systems/storage.js';
 import { renderApp, renderHistoryChart } from './ui/view.js';
@@ -135,16 +135,18 @@ export class GameApp {
     this.world = null;
     this.gameTab = 'overview';
     this.timeScale = 1;
-    this.cameraAutoRotate = true;
+    this.cameraAutoRotate = false;
     this.lastAutoSaveAt = Date.now();
     this.brush = { mode: 'mountain', size: 8, strength: 1 };
     this.isPainting = false;
     this.selectedSpeciesId = null;
     this.speciesDraft = null;
     this.renderer = null;
+    this.organismRenderer = null;
     this.renderVersion = 0;
     this.rendererModulePromise = null;
     this.lastTick = Date.now();
+    this.organismRefreshAt = 0;
     this.bindEvents();
     this.render();
     this.clock = window.setInterval(() => this.tick(), 1000);
@@ -161,6 +163,9 @@ export class GameApp {
     this.root.addEventListener('change', event => this.handleChange(event));
     this.root.addEventListener('submit', event => this.handleSubmit(event));
     this.root.addEventListener('pointerdown', event => this.handlePointerDown(event));
+    this.root.addEventListener('dragstart', event => { const part=event.target.closest('[data-part]'); if(part) event.dataTransfer.setData('text/plain', part.dataset.part); });
+    this.root.addEventListener('dragover', event => { if(event.target.closest('#organism-preview')) event.preventDefault(); });
+    this.root.addEventListener('drop', event => { if(!event.target.closest('#organism-preview')) return; event.preventDefault(); const part=event.dataTransfer.getData('text/plain'); if(part) this.toggleOrganismPart(part, true); });
     this.root.addEventListener('pointermove', event => this.handlePointerMove(event));
     this.root.addEventListener('pointerup', () => { this.isPainting = false; });
     this.root.addEventListener('pointercancel', () => { this.isPainting = false; });
@@ -173,9 +178,12 @@ export class GameApp {
     if (cameraState) this.cameraState = cameraState;
     this.renderer?.dispose();
     this.renderer = null;
+    this.organismRenderer?.dispose?.();
+    this.organismRenderer = null;
     this.root.innerHTML = renderApp(this);
     if (this.route === 'game' && this.world) {
       this.renderedSpeciesCount = this.world.species.length;
+      this.renderedAchievementCount = (this.world.achievements || []).length;
       const latest = this.world.events?.[0];
       this.renderedEventSignature = latest ? `${latest.day}|${latest.title}|${latest.text}` : '';
     }
@@ -183,12 +191,22 @@ export class GameApp {
       const canvas = this.root.querySelector('#planet-map');
       drawMap(canvas, this.draft.map, this.draft.settings);
     }
-    if (this.route === 'species-create') drawOrganismPreview(this.root.querySelector('#organism-preview'), this.speciesDraft);
+    if (this.route === 'species-create') this.mountOrganismPreview();
     if (this.route === 'game') {
       const target = this.root.querySelector('#planet-view');
       if (target && this.world) this.mountPlanetRenderer(target, renderVersion, cameraState);
       this.updateGameClockUI();
     }
+  }
+
+  async mountOrganismPreview() {
+    const canvas = this.root.querySelector('#organism-preview');
+    if (!canvas || !this.speciesDraft) return;
+    try {
+      const { OrganismRenderer } = await import('./render/organism-renderer.js');
+      if (!canvas.isConnected || this.route !== 'species-create') return;
+      this.organismRenderer = new OrganismRenderer(canvas, this.speciesDraft);
+    } catch (error) { console.warn('3D preview unavailable', error); }
   }
 
   async mountPlanetRenderer(target, renderVersion, cameraState = null) {
@@ -229,6 +247,8 @@ export class GameApp {
   }
 
   handleClick(event) {
+    const partTarget = event.target.closest('[data-part]');
+    if (partTarget && this.route === 'species-create') { this.toggleOrganismPart(partTarget.dataset.part); return; }
     const target = event.target.closest('[data-action], [data-tab], [data-brush]');
     if (!target) {
       if (event.target.classList.contains('modal-scrim')) this.modal = null, this.render();
@@ -311,7 +331,7 @@ export class GameApp {
       case 'select-species': this.selectedSpeciesId = id; this.render(); break;
       case 'rename-species': this.renameSpecies(id); break;
       case 'edit-species': this.startSpeciesEdit(id); break;
-      case 'apply-world-settings': this.applyWorldSettings(); break;
+      case 'apply-world-settings': this.toast('Физика и география зафиксированы после запуска мира. Можно менять только правила симуляции.', 'info'); break;
       case 'time-pause': this.timeScale = 0; this.updateTimeControls(); break;
       case 'time-speed': this.timeScale = Number(target.dataset.speed) || 1; this.updateTimeControls(); break;
       case 'time-skip': this.timeScale = 0; this.modal = { type: 'time-skip' }; this.render(); break;
@@ -340,10 +360,10 @@ export class GameApp {
         this.syncSettingOutputs(key, value);
       } else if (this.route === 'game') {
         if (key in this.world.simSettings) this.world.simSettings[key] = value;
-        else if (key in this.world.settings) this.world.settings[key] = value;
+        else if (key in this.world.settings) { /* world physics are immutable after launch */ }
         this.syncSettingOutputs(key, value);
       } else if (this.route === 'species-create' && key === 'habitat') {
-        this.speciesDraft.habitat = value;
+        this.speciesDraft.habitat = this.speciesDraft.kind === 'algae' ? 'water' : value;
       } else if (this.route === 'settings') {
         this.appSettings[key] = value;
         saveAppSettings(this.appSettings);
@@ -361,13 +381,14 @@ export class GameApp {
       const key = el.dataset.trait;
       this.speciesDraft.traits[key] = key === 'color' ? el.value : Number(el.value);
       this.syncSettingOutputs(`trait-${key}`, traitDisplay(key, this.speciesDraft.traits[key]));
-      drawOrganismPreview(this.root.querySelector('#organism-preview'), this.speciesDraft);
+      this.organismRenderer?.update?.(this.speciesDraft);
       return;
     }
     if (el.matches('[data-species-name]')) {
       this.speciesDraft.name = el.value;
       return;
     }
+    if (el.matches('[data-placement-count]')) { this.speciesDraft.amount = Number(el.value); const out=this.root.querySelector('[data-placement-count-output]'); if(out) out.textContent=el.value; return; }
     if (el.closest('#time-skip-form')) {
       const form = this.root.querySelector('#time-skip-form');
       if (form) {
@@ -389,7 +410,7 @@ export class GameApp {
         this.draft.settings[key] = value;
         if (key === 'landPercent' || key === 'waterPercent') this.draft.settings[key === 'landPercent' ? 'waterPercent' : 'landPercent'] = 100 - value;
       } else if (this.route === 'species-create' && key === 'habitat') {
-        this.speciesDraft.habitat = el.value;
+        this.speciesDraft.habitat = this.speciesDraft.kind === 'algae' ? 'water' : el.value;
       } else if (this.route === 'game' && key in this.world.simSettings) {
         this.world.simSettings[key] = el.type === 'checkbox' ? el.checked : Number(el.value);
       }
@@ -411,11 +432,13 @@ export class GameApp {
         this.speciesDraft.category = template.category;
         this.speciesDraft.habitat = template.habitat;
         this.speciesDraft.traits = clone(template.traits);
-        this.speciesDraft.name = template.label;
+        this.speciesDraft.name = this.generateSpeciesName(template.kind);
         this.render();
       }
     }
     if (el.matches('[data-species-name]')) this.speciesDraft.name = el.value;
+    if (el.matches('[data-organism-part]')) { const part=el.dataset.organismPart; this.toggleOrganismPart(part, el.checked); }
+    if (el.matches('[data-placement-region]')) { const idx=Number(el.value); const set=new Set(this.speciesDraft.placements||[]); if(el.checked)set.add(idx);else set.delete(idx); this.speciesDraft.placements=[...set]; }
   }
 
   handleSubmit(event) {
@@ -429,6 +452,7 @@ export class GameApp {
     if (days <= 0) return;
     this.modal = null;
     simulateDays(this.world, days);
+    this.updateAchievements();
     this.world.stats.totalPopulation = totalPopulation(this.world);
     this.persistWorldSilently();
     this.saves = loadSaves();
@@ -488,14 +512,14 @@ export class GameApp {
   startSpeciesCreate() {
     const unlocked = availableKinds(this.world);
     const template = SPECIES_TEMPLATES.find(t => unlocked.includes(t.kind)) || SPECIES_TEMPLATES[0];
-    this.speciesDraft = { kind: template.kind, category: template.category, name: template.label, habitat: template.habitat, traits: clone(template.traits) };
+    this.speciesDraft = { kind: template.kind, category: template.category, name: this.generateSpeciesName(template.kind), habitat: template.habitat, traits: clone(template.traits), placements: [], amount: 30, parts: [] };
     this.go('species-create');
   }
 
   startSpeciesEdit(id) {
     const species = this.world.species.find(s => s.id === id);
     if (!species) return;
-    this.speciesDraft = { editId: id, kind: species.kind, category: species.category, name: species.name, habitat: species.habitat, traits: clone(species.traits) };
+    this.speciesDraft = { editId: id, kind: species.kind, category: species.category, name: species.name, habitat: species.habitat, traits: clone(species.baseTraits || species.traits), placements: [...(species.placedRegions || [])], amount: 30, parts: [...(species.parts || ['body'])] };
     this.go('species-create');
   }
 
@@ -506,8 +530,11 @@ export class GameApp {
       const species = this.world.species.find(s => s.id === draft.editId);
       if (species) {
         species.name = (draft.name || '').trim() || species.name;
-        species.habitat = draft.habitat;
+        species.habitat = species.kind === 'algae' ? 'water' : draft.habitat;
+        species.baseTraits = clone(draft.traits);
         species.traits = clone(draft.traits);
+        this.applyPartTraits(species.traits, draft.parts || [], species.kind);
+        species.parts = [...(draft.parts || [])];
         this.selectedSpeciesId = species.id;
       }
       this.speciesDraft = null;
@@ -519,13 +546,24 @@ export class GameApp {
     }
     const template = SPECIES_TEMPLATES.find(t => t.kind === draft.kind) || SPECIES_TEMPLATES[0];
     const parent = this.world.species.find(s => s.id === this.selectedSpeciesId && !s.extinct);
-    const species = createSpecies(template, (draft.name || '').trim() || template.label, parent?.id || null, parent ? parent.generation + 1 : 1);
-    species.habitat = draft.habitat;
+    const speciesName = (draft.name || '').trim() || this.generateSpeciesName(draft.kind);
+    const costs = { eye:2, legs:3, fins:2, fur:2, leaves:2, roots:2, spores:3, shell:3 };
+    const pointCost = (draft.parts || []).reduce((sum, part) => sum + (costs[part] || 0), 0);
+    if (pointCost > 10) { this.toast('Превышен лимит очков эволюции.', 'error'); return; }
+    const species = createSpecies(template, speciesName, parent?.id || null, parent ? parent.generation + 1 : 1);
+    species.habitat = draft.kind === 'algae' ? 'water' : draft.habitat;
+    species.baseTraits = clone(draft.traits);
     species.traits = clone(draft.traits);
+    this.applyPartTraits(species.traits, draft.parts || [], draft.kind);
     species.createdAtDay = this.world.clockHours / 24;
-    species.populations = [];
-    seedSpeciesPopulation(species, this.world.map);
+    species.populations = Array(50).fill(0);
+    species.placedRegions = [...(draft.placements || [])];
+    species.parts = [...(draft.parts || ['body'])];
+    if (!species.placedRegions.length) { this.toast('Сначала отметь хотя бы одну область на карте размещения.', 'error'); return; }
+    seedSpeciesPopulation(species, this.world.map, species.placedRegions, draft.amount || 30);
+    if (species.totalPopulation <= 0) { this.toast('В выбранных регионах нет подходящей среды. Выбери другие клетки карты.', 'error'); return; }
     this.world.species.push(species);
+    this.updateAchievements();
     this.world.stats.totalPopulation = totalPopulation(this.world);
     this.world.stats.speciesCount = this.world.species.filter(s => !s.extinct).length;
     this.selectedSpeciesId = species.id;
@@ -534,6 +572,48 @@ export class GameApp {
     this.go('game');
     this.persistWorldSilently();
     this.toast(`Создан вид «${species.name}».`, 'success');
+  }
+
+  generateSpeciesName(kind) {
+    const roots = ['Ауро','Сильва','Терра','Миро','Люмо','Вирео','Немо','Крио','Бронто','Фунго','Талассо','Эоло'];
+    const endings = ['фит','фора','мицет','терий','под','флора','векс','нема','донт','цист'];
+    const root = roots[Math.floor(Math.random()*roots.length)];
+    const ending = endings[Math.floor(Math.random()*endings.length)];
+    return `${root}${ending}`;
+  }
+
+  applyPartTraits(traits, parts, kind) {
+    const set = new Set(parts);
+    if (set.has('eye')) traits.vision = Math.min(1, (traits.vision || 0) + 0.28);
+    if (set.has('legs')) traits.mobility = Math.min(1, (traits.mobility || 0) + 0.3);
+    if (set.has('fins')) { traits.mobility = Math.min(1, (traits.mobility || 0) + 0.22); traits.waterAdaptation = 0.65; }
+    if (set.has('fur')) { traits.lifespan = Math.round((traits.lifespan || 100) * 1.18); traits.coldTolerance = 0.35; }
+    if (set.has('leaves')) traits.reproduction = Math.min(1, (traits.reproduction || 0) + 0.12);
+    if (set.has('roots')) { traits.nutrientUse = 0.35; traits.reproduction = Math.min(1, (traits.reproduction || 0) + 0.08); }
+    if (set.has('spores')) traits.reproduction = Math.min(1, (traits.reproduction || 0) + 0.2);
+    if (set.has('shell')) traits.lifespan = Math.round((traits.lifespan || 100) * 1.25);
+    traits.bodyParts = [...set];
+    traits.color = traits.color || (kind === 'fungus' ? '#b59a76' : '#5a9b70');
+  }
+
+  toggleOrganismPart(part, force) {
+    if (!this.speciesDraft) return;
+    const set = new Set(this.speciesDraft.parts || []);
+    const costs = { eye:2, legs:3, fins:2, fur:2, leaves:2, roots:2, spores:3, shell:3 };
+    if (force === false || (force === undefined && set.has(part))) set.delete(part); else set.add(part);
+    const total = [...set].reduce((sum,key)=>sum+(costs[key]||0),0);
+    if (total > 10) { this.toast('Не хватает очков эволюции. Убери другой элемент.', 'error'); return; }
+    this.speciesDraft.parts=[...set];
+    this.root.querySelectorAll('[data-part]').forEach(el=>el.classList.toggle('active',set.has(el.dataset.part)));
+    this.updateEvolutionBudget();
+    this.organismRenderer?.update?.(this.speciesDraft);
+  }
+
+  updateEvolutionBudget() {
+    const costs = { body: 0, eye: 2, legs: 3, fins: 2, fur: 2, leaves: 2, roots: 2, spores: 3, shell: 3 };
+    const total = (this.speciesDraft?.parts || ['body']).reduce((sum, part) => sum + (costs[part] || 0), 0);
+    const output = this.root.querySelector('[data-evolution-points]'); if (output) output.textContent = `${Math.max(0, 10-total)} / 10`;
+    const button = this.root.querySelector('[data-action="save-new-species"]'); if (button) button.disabled = total > 10;
   }
 
   renameSpecies(id) {
@@ -568,6 +648,7 @@ export class GameApp {
     const save = this.saves.find(s => s.id === id);
     if (!save) return;
     this.world = clone(save);
+    this.world.map = upgradeMapResolution(this.world.map);
     this.cameraState = null;
     this.world.simSettings ||= clone(DEFAULT_SIM_SETTINGS);
     this.world.stats ||= { totalPopulation: totalPopulation(this.world), speciesCount: this.world.species.length, extinctions: 0, structures: 0 };
@@ -579,6 +660,21 @@ export class GameApp {
     this.gameTab = 'overview';
     this.timeScale = 1;
     this.go('game');
+  }
+
+  updateAchievements() {
+    const w=this.world; if(!w) return;
+    w.achievements ||= [];
+    const rules = [
+      ['first-life','Первые шаги','Размести первый организм',()=>w.species.length>0],
+      ['diversity-3','Маленькая биосфера','Создай три разных вида',()=>new Set(w.species.map(s=>s.kind)).size>=3],
+      ['population-1000','Тысяча жизней','Достигни численности 1 000',()=>totalPopulation(w)>=1000],
+      ['first-mutation','Новая ветвь','Получи первую эволюционную мутацию',()=>w.species.some(s=>s.parentId)],
+      ['first-extinction','Следы прошлого','Переживи первое вымирание',()=>w.species.some(s=>s.extinct)],
+      ['century','Столетие','Проследи за миром 100 лет',()=>w.clockHours>=365.25*100*24],
+      ['mushroom','Царство грибов','Создай первый гриб',()=>w.species.some(s=>s.kind==='fungus')],
+    ];
+    for(const [id,title,description,check] of rules) if(!w.achievements.some(a=>a.id===id)&&check()) w.achievements.push({id,title,description,day:w.clockHours/24});
   }
 
   saveCurrentWorld() {
@@ -632,7 +728,7 @@ export class GameApp {
   updateGameClockUI() {
     const latestEvent = this.world.events?.[0];
     const eventSignature = latestEvent ? `${latestEvent.day}|${latestEvent.title}|${latestEvent.text}` : '';
-    if (this.renderedSpeciesCount !== this.world.species.length || this.renderedEventSignature !== eventSignature) {
+    if (this.renderedSpeciesCount !== this.world.species.length || this.renderedEventSignature !== eventSignature || this.renderedAchievementCount !== (this.world.achievements || []).length) {
       this.render();
       return;
     }
@@ -677,6 +773,11 @@ export class GameApp {
     this.world.stats.totalPopulation = totalPopulation(this.world);
     this.world.stats.speciesCount = this.world.species.filter(s => !s.extinct).length;
     this.world.stats.extinctions = this.world.species.filter(s => s.extinct).length;
+    this.updateAchievements();
     this.updateGameClockUI();
+    if (this.world.clockHours - this.organismRefreshAt >= 24 || this.organismRefreshAt === 0) {
+      this.renderer?.buildOrganisms?.();
+      this.organismRefreshAt = this.world.clockHours;
+    }
   }
 }
