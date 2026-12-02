@@ -1,0 +1,10 @@
+{
+  "name": "sim-new-world",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser planet and evolution sandbox",
+  "scripts": {
+    "test": "node --test"
+  }
+}
