@@ -85,7 +85,8 @@ export function availableKinds(world) {
   const unlocked = EVOLUTION_UNLOCKS
     .filter(item => biomass >= item.at)
     .flatMap(item => item.kinds);
-  return [...new Set(unlocked)];
+  // The primordial algae slot never locks again, even after every population dies out.
+  return [...new Set(['algae', ...unlocked])];
 }
 
 function regionMapPosition(world, index) {

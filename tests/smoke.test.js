@@ -5,6 +5,7 @@ import { MAP_W, MAP_H, createRandomWorldMap, getLandPercent, paintMap, setMapLan
 import { availableKinds, createSpecies, currentDateLabel, seedSpeciesPopulation, simulateDays, totalPopulation } from '../src/systems/simulation.js';
 import { renderApp, renderHistoryChart } from '../src/ui/view.js';
 import { calculateEvolutionCost, ORGANISM_PARTS } from '../src/systems/evolution-design.js';
+import { getPerformanceProfile, sampleEvenly } from '../src/systems/performance.js';
 
 function makeTestWorld() {
   const settings = { ...DEFAULT_WORLD_SETTINGS };
@@ -287,4 +288,168 @@ test('the evolution workspace is sized to the entire available viewport', async 
   assert.match(css, /\.evolution-mode\s*\{[^}]*height:\s*100dvh/s);
   assert.match(css, /\.evolution-workspace\s*\{[^}]*flex:\s*1 1 auto/s);
   assert.match(css, /\.evolution-full-content\s*\{[^}]*min-height:\s*0/s);
+});
+
+test('a total extinction grants enough reserve to create one new starter algae species', async () => {
+  const world = makeTestWorld();
+  const extinctAlgae = createSpecies(SPECIES_TEMPLATES.find(item => item.kind === 'algae'), 'Extinct algae');
+  extinctAlgae.extinct = true;
+  extinctAlgae.totalPopulation = 0;
+  extinctAlgae.populations.fill(0);
+  world.species.push(extinctAlgae);
+  world.evolutionPoints = 0;
+
+  simulateDays(world, 1);
+
+  assert.ok(world.evolutionPoints >= 5);
+  assert.equal(world.recoveryGrantIssued, true);
+  assert.ok(world.events.some(event => event.title === 'Потенциал нового зарождения'));
+  assert.ok(availableKinds(world).includes('algae'));
+
+  const nextAlgae = createSpecies(SPECIES_TEMPLATES.find(item => item.kind === 'algae'), 'Second algae');
+  seedSpeciesPopulation(nextAlgae, world.map);
+  assert.ok(nextAlgae.totalPopulation > 0);
+});
+
+test('the abiogenesis reserve is issued only once per empty-biosphere episode', async () => {
+  const { awardEvolutionPoints } = await import('../src/systems/evolution-design.js');
+  const world = makeTestWorld();
+  const dead = createSpecies(SPECIES_TEMPLATES.find(item => item.kind === 'algae'), 'Dead algae');
+  dead.extinct = true;
+  dead.totalPopulation = 0;
+  world.species.push(dead);
+  world.evolutionPoints = 0;
+
+  awardEvolutionPoints(world, 10);
+  assert.equal(world.evolutionPoints, 5);
+  awardEvolutionPoints(world, 10);
+  assert.equal(world.evolutionPoints, 5);
+
+  const living = createSpecies(SPECIES_TEMPLATES.find(item => item.kind === 'algae'), 'Living algae');
+  living.totalPopulation = 20;
+  living.populations[10] = 20;
+  world.species.push(living);
+  awardEvolutionPoints(world, 10);
+  assert.equal(world.recoveryGrantIssued, false);
+});
+
+test('planet renderer uses instanced batches and caps visible organisms', async () => {
+  const fs = await import('node:fs/promises');
+  const source = await fs.readFile(new URL('../src/render/planet-renderer.js', import.meta.url), 'utf8');
+  assert.match(source, /new THREE\.InstancedMesh/);
+  assert.match(source, /remainingBudget = this\.profile\.maxOrganisms/);
+  assert.match(source, /sampleEvenly\(seeds/);
+  assert.match(source, /InstancedMesh/);
+});
+
+test('in-game settings use a single-column slider layout to avoid overlap', async () => {
+  const fs = await import('node:fs/promises');
+  const source = await fs.readFile(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(source, /\.world-options \.settings-grid \{ grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(source, /\.world-options \.setting-control \{ display: grid/);
+});
+
+
+test('algae surface models use a reduced scale and stay in the water habitat', async () => {
+  const fs = await import('node:fs/promises');
+  const source = await fs.readFile(new URL('../src/render/planet-renderer.js', import.meta.url), 'utf8');
+  assert.match(source, /\? 0\.64 \+ sizeBase \* 0\.20/);
+  assert.match(source, /kind === 'algae' \|\| kind === 'fish'/);
+});
+
+test('render update notes describe the current free camera and performance changes', async () => {
+  const fs = await import('node:fs/promises');
+  const source = await fs.readFile(new URL('../src/ui/view.js', import.meta.url), 'utf8');
+  assert.match(source, /более сильное приближение/);
+  assert.match(source, /адаптивная детализация карты/);
+  assert.match(source, /Повторное зарождение/);
+});
+
+
+test('automatic performance profile selects a low-cost mobile preset', () => {
+  const profile = getPerformanceProfile({
+    mode: 'auto', viewportWidth: 390, viewportHeight: 844, devicePixelRatio: 3,
+    hardwareConcurrency: 8, deviceMemory: 8, coarsePointer: true,
+  });
+  assert.equal(profile.tier, 'balanced');
+  assert.equal(profile.mobile, true);
+  assert.ok(profile.pixelRatio <= 0.82);
+  assert.equal(profile.maxOrganisms, 90);
+  assert.equal(profile.maxVisibleSpecies, 12);
+  assert.equal(Object.hasOwn(profile, 'fps'), false);
+});
+
+test('battery saver and quality presets provide distinct, bounded budgets', () => {
+  const battery = getPerformanceProfile({ mode: 'battery', viewportWidth: 390, viewportHeight: 844, devicePixelRatio: 3 });
+  const quality = getPerformanceProfile({ mode: 'quality', viewportWidth: 1440, viewportHeight: 900, devicePixelRatio: 2 });
+  assert.equal(battery.maxOrganisms, 55);
+  assert.equal(battery.maxVisibleSpecies, 8);
+  assert.equal(battery.starCount, 0);
+  assert.equal(quality.maxOrganisms, 280);
+  assert.ok(quality.pixelRatio <= 1.35);
+  assert.ok(quality.terrainWidth > battery.terrainWidth);
+});
+
+test('organism visual sampling never exceeds the device budget', () => {
+  const population = Array.from({ length: 10000 }, (_, index) => ({ id: index }));
+  const chosen = sampleEvenly(population, 90);
+  assert.equal(chosen.length, 90);
+  assert.equal(chosen[0].id, 0);
+  assert.equal(chosen.at(-1).id, 9999);
+  assert.equal(sampleEvenly(population, 0).length, 0);
+});
+
+test('3D renderers use on-demand redraw and do not run permanent animation loops', async () => {
+  const fs = await import('node:fs/promises');
+  const planet = await fs.readFile(new URL('../src/render/planet-renderer.js', import.meta.url), 'utf8');
+  const organism = await fs.readFile(new URL('../src/render/organism-renderer.js', import.meta.url), 'utf8');
+  assert.match(planet, /requestRender\(\)/);
+  assert.match(organism, /requestRender\(\)/);
+  assert.doesNotMatch(planet, /this\.animate\(\)/);
+  assert.doesNotMatch(organism, /this\.animate\(\)/);
+});
+
+test('3D renderers have no software FPS throttle or delayed render timer', async () => {
+  const fs = await import('node:fs/promises');
+  const planet = await fs.readFile(new URL('../src/render/planet-renderer.js', import.meta.url), 'utf8');
+  const organism = await fs.readFile(new URL('../src/render/organism-renderer.js', import.meta.url), 'utf8');
+  const policy = await fs.readFile(new URL('../src/systems/performance.js', import.meta.url), 'utf8');
+  for (const source of [planet, organism, policy]) {
+    assert.doesNotMatch(source, /minInterval|renderTimer|lastFrameAt|profile\.fps|fps:\s*\d+/);
+  }
+  assert.match(planet, /requestAnimationFrame\(\(\) =>/);
+  assert.match(organism, /requestAnimationFrame\(\(\) =>/);
+});
+
+test('mobile interface provides touch camera help and safe-area spacing', async () => {
+  const fs = await import('node:fs/promises');
+  const css = await fs.readFile(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const view = await fs.readFile(new URL('../src/ui/view.js', import.meta.url), 'utf8');
+  assert.match(css, /@media \(pointer: coarse\)/);
+  assert.match(css, /env\(safe-area-inset-bottom\)/);
+  assert.match(css, /touch-action:\s*none/);
+  assert.match(view, /camera-help-mobile/);
+});
+
+test('settings screen exposes automatic and battery-saving graphics profiles', () => {
+  const app = { route: 'settings', saves: [], appSettings: { qualityMode: 'auto', confirmDelete: true } };
+  const html = renderApp(app);
+  assert.match(html, /Качество графики/);
+  assert.match(html, /Экономия батареи/);
+  assert.match(html, /Максимальное качество/);
+});
+
+
+test('page uses a safe mobile viewport and avoids redundant external font downloads', async () => {
+  const fs = await import('node:fs/promises');
+  const html = await fs.readFile(new URL('../index.html', import.meta.url), 'utf8');
+  const css = await fs.readFile(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(html, /viewport-fit=cover/);
+  assert.doesNotMatch(html + css, /fonts\.googleapis\.com|fonts\.gstatic\.com/);
+});
+
+test('mobile performance profile caps the maximum number of species in the 3D scene', () => {
+  const profile = getPerformanceProfile({ mode: 'auto', viewportWidth: 390, viewportHeight: 844, coarsePointer: true });
+  assert.ok(profile.maxVisibleSpecies <= 12);
+  assert.ok(profile.maxOrganisms <= 90);
 });

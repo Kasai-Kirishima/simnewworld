@@ -196,8 +196,33 @@ export function evolutionPointsPerDay(world) {
 }
 
 export function awardEvolutionPoints(world, days) {
-  const gain = evolutionPointsPerDay(world) * Math.max(0, Number(days) || 0);
-  world.evolutionPoints = Math.min(1_000_000, Math.max(0, Number(world.evolutionPoints) || 0) + gain);
-  world.evolutionPointsEarned = Math.max(0, Number(world.evolutionPointsEarned) || 0) + gain;
+  const duration = Math.max(0, Number(days) || 0);
+  const living = (world.species || []).some(species => !species.extinct && (species.totalPopulation || 0) > 0);
+  world.evolutionPoints = Math.max(0, Number(world.evolutionPoints) || 0);
+  world.evolutionPointsEarned = Math.max(0, Number(world.evolutionPointsEarned) || 0);
+
+  if (!living) {
+    if ((world.species || []).length > 0 && !world.recoveryGrantIssued) {
+      // Prevent a total-extinction softlock: abiogenesis leaves enough points to
+      // design one minimal starter organism. Its construction still costs points.
+      const grant = Math.max(0, SPECIES_CREATION_COST - world.evolutionPoints);
+      world.evolutionPoints += grant;
+      world.evolutionPointsEarned += grant;
+      world.recoveryGrantIssued = true;
+      world.events ||= [];
+      world.events.unshift({
+        day: (Number(world.clockHours) || 0) / 24,
+        title: 'Потенциал нового зарождения',
+        text: 'После исчезновения всей жизни геохимические процессы накопили резерв для создания одной новой стартовой формы. Её конструирование по-прежнему требует очков эволюции.',
+      });
+      return grant;
+    }
+    return 0;
+  }
+
+  world.recoveryGrantIssued = false;
+  const gain = evolutionPointsPerDay(world) * duration;
+  world.evolutionPoints = Math.min(1_000_000, world.evolutionPoints + gain);
+  world.evolutionPointsEarned += gain;
   return gain;
 }

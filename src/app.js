@@ -4,6 +4,7 @@ import { createSpecies, seedSpeciesPopulation, availableKinds, simulateDays, cur
 import { loadSaves, saveWorld, deleteSave, loadAppSettings, saveAppSettings, formatSaveDate } from './systems/storage.js';
 import { renderApp, renderHistoryChart } from './ui/view.js';
 import { STARTING_EVOLUTION_POINTS, calculateEvolutionCost, getPartsForKind } from './systems/evolution-design.js';
+import { getPerformanceProfile } from './systems/performance.js';
 
 const clone = value => structuredClone(value);
 
@@ -140,7 +141,8 @@ export class GameApp {
     this.route = 'home';
     this.modal = null;
     this.saves = loadSaves();
-    this.appSettings = { confirmDelete: true, ...loadAppSettings() };
+    this.appSettings = { confirmDelete: true, qualityMode: 'auto', ...loadAppSettings() };
+    this.performanceProfile = this.getDevicePerformanceProfile();
     document.documentElement.classList.toggle('reduced-motion', !!this.appSettings.reducedMotion);
     this.draft = makeDraft();
     this.world = null;
@@ -167,6 +169,18 @@ export class GameApp {
     this.handleVisibilityChange = () => { if (document.visibilityState === 'hidden') this.persistWorldSilently(); };
     window.addEventListener('pagehide', this.handlePageHide);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
+  }
+
+  getDevicePerformanceProfile() {
+    return getPerformanceProfile({
+      mode: this.appSettings?.qualityMode || 'auto',
+      viewportWidth: window.innerWidth || 1280,
+      viewportHeight: window.innerHeight || 800,
+      devicePixelRatio: window.devicePixelRatio || 1,
+      hardwareConcurrency: navigator.hardwareConcurrency || 4,
+      deviceMemory: navigator.deviceMemory || 4,
+      coarsePointer: !!window.matchMedia?.('(pointer: coarse)').matches,
+    });
   }
 
   bindEvents() {
@@ -222,7 +236,7 @@ export class GameApp {
       const { OrganismRenderer } = await import('./render/organism-renderer.js');
       if (!canvas.isConnected || this.route !== expectedRoute) return;
       if (expectedRoute === 'game' && this.gameTab !== 'species') return;
-      this.organismRenderer = new OrganismRenderer(canvas, draft);
+      this.organismRenderer = new OrganismRenderer(canvas, draft, this.performanceProfile);
     } catch (error) { console.warn('3D preview unavailable', error); }
   }
 
@@ -231,7 +245,8 @@ export class GameApp {
       this.rendererModulePromise ||= import('./render/planet-renderer.js');
       const { PlanetRenderer } = await this.rendererModulePromise;
       if (renderVersion !== this.renderVersion || this.route !== 'game' || !target.isConnected) return;
-      this.renderer = new PlanetRenderer(target, this.world);
+      this.renderer = new PlanetRenderer(target, this.world, this.performanceProfile);
+      this.organismRefreshAt = Date.now();
       this.renderer.setAutoRotate?.(this.cameraAutoRotate);
       if (cameraState) this.renderer.setCameraState?.(cameraState);
     } catch (error) {
@@ -371,6 +386,8 @@ export class GameApp {
 
   handleInput(event) {
     const el = event.target;
+    // Native select controls are committed on change, avoiding duplicate profile rebuilds.
+    if (el.matches('[data-setting]') && el.tagName === 'SELECT') return;
     if (el.matches('[data-evolution-search]')) {
       const query = el.value.trim().toLocaleLowerCase('ru-RU');
       this.root.querySelectorAll('.tree-node').forEach(node => { node.hidden = query && !node.textContent.toLocaleLowerCase('ru-RU').includes(query); });
@@ -402,6 +419,10 @@ export class GameApp {
       } else if (this.route === 'settings') {
         this.appSettings[key] = value;
         saveAppSettings(this.appSettings);
+        if (key === 'qualityMode') {
+          this.performanceProfile = this.getDevicePerformanceProfile();
+          this.toast('Режим графики сохранён. Он будет применён при следующем открытии 3D-сцены.', 'success');
+        }
         document.documentElement.classList.toggle('reduced-motion', !!this.appSettings.reducedMotion);
       }
       return;
@@ -444,6 +465,14 @@ export class GameApp {
         this.speciesDraft.habitat = this.speciesDraft.kind === 'algae' ? 'water' : el.value;
       } else if (this.route === 'game' && key in this.world.simSettings) {
         this.world.simSettings[key] = el.type === 'checkbox' ? el.checked : Number(el.value);
+      } else if (this.route === 'settings') {
+        this.appSettings[key] = el.type === 'checkbox' ? el.checked : el.value;
+        saveAppSettings(this.appSettings);
+        if (key === 'qualityMode') {
+          this.performanceProfile = this.getDevicePerformanceProfile();
+          this.toast('Режим графики сохранён. Он будет применён при следующем открытии 3D-сцены.', 'success');
+        }
+        document.documentElement.classList.toggle('reduced-motion', !!this.appSettings.reducedMotion);
       }
     }
     if (el.closest('#time-skip-form')) {
@@ -662,6 +691,7 @@ export class GameApp {
     if (species.totalPopulation <= 0) { this.toast('В выбранных регионах нет подходящей среды. Выбери другие клетки карты.', 'error'); return; }
     this.world.evolutionPoints = Math.max(0, available - designCost);
     this.world.species.push(species);
+    this.world.recoveryGrantIssued = false;
     this.updateAchievements();
     this.world.stats.totalPopulation = totalPopulation(this.world);
     this.world.stats.speciesCount = this.world.species.filter(s => !s.extinct).length;
@@ -957,7 +987,7 @@ export class GameApp {
   }
 
   tick() {
-    if (this.route !== 'game' || !this.world || this.timeScale <= 0) return;
+    if (this.route !== 'game' || !this.world || this.timeScale <= 0 || document.hidden) return;
     const hours = this.timeScale;
     simulateDays(this.world, hours / 24);
     this.world.stats.totalPopulation = totalPopulation(this.world);
@@ -965,9 +995,11 @@ export class GameApp {
     this.world.stats.extinctions = this.world.species.filter(s => s.extinct).length;
     this.updateAchievements();
     this.updateGameClockUI();
-    if (this.world.clockHours - this.organismRefreshAt >= 24 || this.organismRefreshAt === 0) {
+    // Rebuild 3D population samples by real time, not every simulated day.
+    // At high time scales this prevents a full scene rebuild on every tick.
+    if (Date.now() - (this.organismRefreshAt || 0) >= this.performanceProfile.organismRefreshMs) {
       this.renderer?.buildOrganisms?.();
-      this.organismRefreshAt = this.world.clockHours;
+      this.organismRefreshAt = Date.now();
     }
   }
 }

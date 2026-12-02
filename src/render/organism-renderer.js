@@ -1,30 +1,34 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js';
+import { getPerformanceProfile } from '../systems/performance.js';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
 export class OrganismRenderer {
-  constructor(canvas, draft) {
+  constructor(canvas, draft, profile = null) {
     this.canvas = canvas;
+    this.profile = profile || getPerformanceProfile();
     this.disposed = false;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#101a21');
     this.camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
     this.camera.position.set(0, 1.18, 4.25);
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'low-power' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'low-power' });
+    this.renderer.setPixelRatio(this.profile.pixelRatio);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
     this.controls = new OrbitControls(this.camera, canvas);
-    this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.06;
+    // Static preview: redraw only after gestures or model changes.
+    this.controls.enableDamping = false;
     this.controls.enablePan = false;
     this.controls.enableRotate = true;
     this.controls.enableZoom = true;
     this.controls.minDistance = 2.4;
     this.controls.maxDistance = 8;
     this.controls.target.set(0, 0.12, 0);
+    this.onControlsChange = () => this.requestRender();
+    this.controls.addEventListener('change', this.onControlsChange);
     this.scene.add(new THREE.HemisphereLight('#e1f1ec', '#263b42', 1.6));
     const key = new THREE.DirectionalLight('#fff1d8', 2.6); key.position.set(3, 5, 4); this.scene.add(key);
     const fill = new THREE.DirectionalLight('#8eb9c7', 1.0); fill.position.set(-4, 2, -3); this.scene.add(fill);
@@ -36,7 +40,9 @@ export class OrganismRenderer {
     this.update(draft);
     this.resize();
     this.observer = new ResizeObserver(() => this.resize()); this.observer.observe(canvas.parentElement);
-    this.animate();
+    this.onVisibilityChange = () => { if (!document.hidden) this.requestRender(); };
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.requestRender();
   }
 
   addMesh(geometry, material, position, scale = [1, 1, 1], rotation = null) {
@@ -227,20 +233,29 @@ export class OrganismRenderer {
     this.group.userData.kind = kind;
     this.group.userData.hasParts = parts.size;
     this.group.position.y = -0.02;
+    this.requestRender?.();
   }
 
   resize() {
     const w = Math.max(1, this.canvas.clientWidth), h = Math.max(1, this.canvas.clientHeight);
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.renderer.setSize(w, h, false);
+    this.requestRender();
   }
-  animate() {
-    if (this.disposed) return;
-    this.frame = requestAnimationFrame(() => this.animate());
-    this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+  requestRender() {
+    // No software FPS cap: draw on the next display refresh whenever the scene changes.
+    // Static scenes remain idle, so removing the cap does not create an unnecessary render loop.
+    if (this.disposed || !this.renderer || document.hidden || this.renderPending) return;
+    this.renderPending = true;
+    this.frame = requestAnimationFrame(() => {
+      this.renderPending = false;
+      if (!this.disposed && !document.hidden) this.renderer.render(this.scene, this.camera);
+    });
   }
   dispose() {
-    this.disposed = true; cancelAnimationFrame(this.frame); this.observer?.disconnect(); this.controls?.dispose();
+    this.disposed = true; cancelAnimationFrame(this.frame);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.controls?.removeEventListener('change', this.onControlsChange);
+    this.observer?.disconnect(); this.controls?.dispose();
     this.scene.traverse(o => { o.geometry?.dispose?.(); if (Array.isArray(o.material)) o.material.forEach(m => m.dispose()); else o.material?.dispose?.(); });
     this.renderer.dispose();
   }
