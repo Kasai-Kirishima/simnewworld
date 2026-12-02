@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_SIM_SETTINGS, DEFAULT_WORLD_SETTINGS, SPECIES_TEMPLATES } from '../src/data/defaults.js';
-import { createRandomWorldMap, getLandPercent, paintMap, setMapLandPercent, upgradeMapResolution } from '../src/systems/worldgen.js';
+import { DEFAULT_SIM_SETTINGS, DEFAULT_WORLD_SETTINGS, SPECIES_TEMPLATES, SCIENTIFIC_NAMES } from '../src/data/defaults.js';
+import { MAP_W, MAP_H, createRandomWorldMap, getLandPercent, paintMap, setMapLandPercent, terrainColorHex, upgradeMapResolution } from '../src/systems/worldgen.js';
 import { availableKinds, createSpecies, currentDateLabel, seedSpeciesPopulation, simulateDays, totalPopulation } from '../src/systems/simulation.js';
 import { renderApp, renderHistoryChart } from '../src/ui/view.js';
+import { calculateEvolutionCost, ORGANISM_PARTS } from '../src/systems/evolution-design.js';
 
 function makeTestWorld() {
   const settings = { ...DEFAULT_WORLD_SETTINGS };
@@ -152,7 +153,8 @@ test('main game screens render with the improved interface sections', () => {
   };
   const overview = renderApp(app);
   assert.match(overview, /ДИНАМИКА БИОСФЕРЫ/);
-  assert.match(overview, /Камера закреплена/);
+  assert.match(overview, /ЛКМ · НАКЛОН/);
+  assert.match(overview, /ПКМ · ПЕРЕМЕЩЕНИЕ/);
   assert.match(overview, /АВТОСОХРАНЕНИЕ/);
 
   app.gameTab = 'species';
@@ -161,7 +163,10 @@ test('main game screens render with the improved interface sections', () => {
   assert.match(speciesScreen, /data-species-filter/);
 
   app.gameTab = 'evolution';
-  assert.match(renderApp(app), /Древо/);
+  const evolution = renderApp(app);
+  assert.match(evolution, /Древо/);
+  assert.match(evolution, /evolution-mode/);
+  assert.match(evolution, /evolution-full-content/);
 });
 
 
@@ -187,10 +192,11 @@ test('species creator shows part palette and explicit placement grid', () => {
   const world=makeTestWorld();
   const app={route:'species-create',world,timeScale:0,gameTab:'species',cameraAutoRotate:false,selectedSpeciesId:null, speciesDraft:{kind:'algae',category:'Растения',name:'Тестовые водоросли',habitat:'water',traits:{...SPECIES_TEMPLATES[0].traits},placements:[],amount:40,parts:[]},brush:{mode:'mountain',size:8,strength:1},saves:[],appSettings:{},modal:null};
   const html=renderApp(app);
-  assert.match(html,/data-part="leaves"/);
-  assert.match(html,/data-placement-region/);
-  assert.match(html,/data-placement-count/);
-  assert.match(html,/Очки:/);
+  assert.match(html,/data-part="fronds"/);
+  assert.match(html,/id="species-placement-map"/);
+  assert.match(html,/data-placement-count-output/);
+  assert.match(html,/БЮДЖЕТ ЭВОЛЮЦИИ/);
+  assert.match(html,/data-evolution-cost/);
 });
 
 
@@ -198,7 +204,87 @@ test('older saved maps are upgraded to crisp high resolution without changing th
   const oldMap=createRandomWorldMap(DEFAULT_WORLD_SETTINGS,777);
   oldMap.width=160; oldMap.height=80; oldMap.heights=Array.from({length:160*80},(_,i)=>((i%160)/159)*.7+.1);
   const upgraded=upgradeMapResolution(oldMap);
-  assert.equal(upgraded.width,320); assert.equal(upgraded.height,160);
-  assert.equal(upgraded.heights.length,320*160);
-  assert.ok(Math.abs(upgraded.heights[80*320+160]-.45)<.02);
+  assert.equal(upgraded.width,MAP_W); assert.equal(upgraded.height,MAP_H);
+  assert.equal(upgraded.heights.length,MAP_W*MAP_H);
+  assert.ok(Math.abs(upgraded.heights[Math.floor(MAP_H/2)*MAP_W+Math.floor(MAP_W/2)]-.45)<.02);
+});
+
+
+test('evolution budget charges for dimensions, color and every installed anatomy part', () => {
+  const template = SPECIES_TEMPLATES.find(item => item.kind === 'mammal');
+  const baseline = structuredClone(template.traits);
+  const draft = { kind: 'mammal', traits: structuredClone(baseline), parts: [], partPositions: {} };
+  const baseCost = calculateEvolutionCost(draft, baseline, true);
+  draft.traits.bodySize = Math.min(1, baseline.bodySize + 0.2);
+  assert.ok(calculateEvolutionCost(draft, baseline, true) > baseCost);
+  draft.traits = structuredClone(baseline);
+  draft.traits.color = '#ffffff';
+  assert.ok(calculateEvolutionCost(draft, baseline, true) > baseCost);
+  draft.traits = structuredClone(baseline);
+  draft.parts = ['horns'];
+  draft.partPositions = { horns: [{ x: 0.1, y: 0.2 }, { x: -0.1, y: 0.2 }] };
+  assert.equal(calculateEvolutionCost(draft, baseline, true), baseCost + ORGANISM_PARTS.mammal.find(part => part.id === 'horns').cost * 2);
+});
+
+test('initial barren world palette contains no grass or vegetation colors', () => {
+  assert.equal(terrainColorHex(0.1, 0.3), '#0b3655');
+  assert.equal(terrainColorHex(0.8, 0.3), '#747a7b');
+  assert.equal(terrainColorHex(0.35, 0.3), '#a18e70');
+  for (const color of ['#589b55', '#62a978', '#3da878']) assert.notEqual(terrainColorHex(0.35, 0.3), color);
+});
+
+test('fish are forced to water and cannot be seeded on land', () => {
+  const world = makeTestWorld();
+  const fish = createSpecies(SPECIES_TEMPLATES.find(item => item.kind === 'fish'), 'Danio rerio');
+  const waterPoint = Array.from({ length: 100 }, (_, index) => {
+    const u = (index % 10 + 0.5) / 10, v = (Math.floor(index / 10) + 0.5) / 10;
+    return { u, v, water: world.map.heights[Math.floor(v * world.map.height) * world.map.width + Math.floor(u * world.map.width)] < world.map.seaLevel };
+  }).find(point => point.water);
+  const landPoint = Array.from({ length: 100 }, (_, index) => {
+    const u = (index % 10 + 0.5) / 10, v = (Math.floor(index / 10) + 0.5) / 10;
+    return { u, v, water: world.map.heights[Math.floor(v * world.map.height) * world.map.width + Math.floor(u * world.map.width)] < world.map.seaLevel };
+  }).find(point => !point.water);
+  assert.ok(waterPoint && landPoint);
+  fish.habitat = 'land';
+  seedSpeciesPopulation(fish, world.map, [waterPoint, landPoint], 2);
+  assert.equal(fish.habitat, 'water');
+  assert.equal(fish.totalPopulation, 1);
+});
+
+test('scientific species names are provided for each biological group', () => {
+  for (const kind of ['algae', 'plant', 'fungus', 'worm', 'fish', 'insect', 'mammal', 'human']) {
+    assert.ok(SCIENTIFIC_NAMES[kind]?.length >= 5);
+    assert.ok(SCIENTIFIC_NAMES[kind].every(name => /^[A-Z][a-z]+\s/.test(name)));
+  }
+});
+
+test('living populations earn evolution points over simulation time', () => {
+  const world = makeTestWorld();
+  world.evolutionPoints = 0;
+  const algae = createSpecies(SPECIES_TEMPLATES[0], 'Chlorella vulgaris');
+  algae.habitat = 'water';
+  seedSpeciesPopulation(algae, world.map);
+  world.species.push(algae);
+  simulateDays(world, 50);
+  assert.ok(world.evolutionPoints > 0);
+  assert.ok(world.evolutionPointsEarned > 0);
+});
+
+
+test('bird lineage has avian parts and a land-only habitat', () => {
+  const bird = SPECIES_TEMPLATES.find(item => item.kind === 'bird');
+  assert.ok(bird);
+  assert.equal(bird.habitat, 'land');
+  assert.ok(ORGANISM_PARTS.bird.some(part => part.id === 'beak'));
+  assert.ok(ORGANISM_PARTS.bird.some(part => part.id === 'wings'));
+  assert.ok(!ORGANISM_PARTS.fish.some(part => part.id === 'leaves'));
+  assert.ok(!ORGANISM_PARTS.plant.some(part => part.id === 'gills'));
+});
+
+test('the evolution workspace is sized to the entire available viewport', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.evolution-mode\s*\{[^}]*height:\s*100dvh/s);
+  assert.match(css, /\.evolution-workspace\s*\{[^}]*flex:\s*1 1 auto/s);
+  assert.match(css, /\.evolution-full-content\s*\{[^}]*min-height:\s*0/s);
 });

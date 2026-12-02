@@ -1,5 +1,6 @@
-import { EVOLUTION_UNLOCKS, SPECIES_TEMPLATES } from '../data/defaults.js';
+import { EVOLUTION_UNLOCKS, SPECIES_TEMPLATES, SCIENTIFIC_NAMES } from '../data/defaults.js';
 import { mapCellIsWater } from './worldgen.js';
+import { awardEvolutionPoints } from './evolution-design.js';
 
 const REGIONS_X = 10;
 const REGIONS_Y = 5;
@@ -35,7 +36,29 @@ export function createSpecies(template, name = template.label, parentId = null, 
 }
 
 export function seedSpeciesPopulation(species, map, selectedRegions = null, amount = 30) {
-  if (species.kind === 'algae') species.habitat = 'water';
+  if (species.kind === 'algae' || species.kind === 'fish') species.habitat = 'water';
+  if (['plant', 'fungus', 'insect', 'bird', 'mammal', 'human'].includes(species.kind)) species.habitat = 'land';
+  const isPointPlacement = Array.isArray(selectedRegions) && selectedRegions.some(item => item && typeof item === 'object');
+  if (isPointPlacement) {
+    species.populations = Array(REGION_COUNT).fill(0);
+    for (const point of selectedRegions) {
+      const u = clamp(Number(point.u) || 0, 0, 0.999999);
+      const v = clamp(Number(point.v) || 0, 0, 0.999999);
+      const mapX = Math.min(map.width - 1, Math.floor(u * map.width));
+      const mapY = Math.min(map.height - 1, Math.floor(v * map.height));
+      const water = mapCellIsWater(map, mapX, mapY);
+      const suitable = species.habitat === 'both'
+        || (species.habitat === 'water' && water)
+        || (species.habitat === 'land' && !water);
+      if (!suitable) continue;
+      const rx = Math.min(REGIONS_X - 1, Math.floor(u * REGIONS_X));
+      const ry = Math.min(REGIONS_Y - 1, Math.floor(v * REGIONS_Y));
+      const region = ry * REGIONS_X + rx;
+      species.populations[region] += Math.max(1, Math.floor(point.count || 1));
+    }
+    species.totalPopulation = species.populations.reduce((sum, value) => sum + value, 0);
+    return;
+  }
   const selected = selectedRegions == null ? null : new Set(selectedRegions.map(Number));
   species.populations = Array.from({ length: REGION_COUNT }, (_, i) => {
     if (selected && !selected.has(i)) return 0;
@@ -306,7 +329,11 @@ function maybeEvolve(world, species, days) {
   const child = {
     ...structuredClone(species),
     id: randomId('sp'),
-    name: `${species.name} ${['minor','nova','silva','forma','vividus','altus'][Math.floor(Math.random()*6)]}`, 
+    name: (() => {
+      const names = SCIENTIFIC_NAMES[species.kind] || SCIENTIFIC_NAMES.mammal;
+      const used = new Set(world.species.map(item => item.name));
+      return names.find(name => !used.has(name)) || names[Math.floor(Math.random() * names.length)];
+    })(),
     parentId: species.id,
     generation: species.generation + 1,
     createdAtDay: world.clockHours / DAY,
@@ -425,6 +452,7 @@ export function simulateDays(world, requestedDays) {
     }
     simulateConstruction(world, daysPerStep);
     world.clockHours += daysPerStep * DAY;
+    awardEvolutionPoints(world, daysPerStep);
     maybeTriggerEvent(world, daysPerStep);
     updateStats(world);
     recordHistory(world);

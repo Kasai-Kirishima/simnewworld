@@ -1,7 +1,7 @@
 import { DEFAULT_WORLD_SETTINGS } from '../data/defaults.js';
 
-export const MAP_W = 320;
-export const MAP_H = 160;
+export const MAP_W = 640;
+export const MAP_H = 320;
 
 function smoothNoise(x, y, seed) {
   const n = Math.sin((x * 127.1 + y * 311.7 + seed * 74.7)) * 43758.5453;
@@ -119,6 +119,23 @@ export function paintMap(map, u, v, brush) {
   }
 }
 
+export function terrainColorHex(height, seaLevel, latitude = 0, temperature = 15) {
+  if (height < seaLevel - 0.16) return '#0b3655';
+  if (height < seaLevel) return '#236d88';
+  const elevation = (height - seaLevel) / Math.max(0.001, 1 - seaLevel);
+  if (elevation > 0.82) return '#bdc5c5'; // pale, rocky summits
+  if (elevation > 0.60) return '#747a7b'; // bare grey mountains
+  if (latitude > 0.82 || temperature < -4) return '#aeb6b5'; // cold bare rock / scree
+  if (temperature > 28 && latitude < 0.48) return '#c3a06b'; // desert
+  if (elevation > 0.28) return '#877e6d'; // dry uplands
+  return '#a18e70'; // bare earth, no grass or vegetation
+}
+
+function hexToRgb(hex) {
+  const value = Number.parseInt(hex.slice(1), 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+}
+
 export function drawMap(canvas, map, settings = DEFAULT_WORLD_SETTINGS) {
   if (!canvas || !map) return;
   const ctx = canvas.getContext('2d');
@@ -131,25 +148,14 @@ export function drawMap(canvas, map, settings = DEFAULT_WORLD_SETTINGS) {
       const i = y * width + x;
       const h = map.heights[i];
       const p = i * 4;
-      let color;
-      if (h < map.seaLevel - 0.15) color = [9, 46, 77];
-      else if (h < map.seaLevel) color = [21, 102, 132];
-      else {
-        const elevation = (h - map.seaLevel) / (1 - map.seaLevel + 0.001);
-        if (elevation > 0.76) color = [205, 211, 207];
-        else if (elevation > 0.48) color = [115, 119, 105];
-        else if (latitude > 0.78 || temp < -2) color = [183, 195, 184];
-        else if (temp > 27 && latitude < 0.48) color = [174, 145, 92];
-        else if (elevation > 0.22) color = [94, 132, 91];
-        else color = [99, 151, 104];
-      }
+      const color = hexToRgb(terrainColorHex(h, map.seaLevel, latitude, temp));
       image.data[p] = color[0]; image.data[p + 1] = color[1]; image.data[p + 2] = color[2]; image.data[p + 3] = 255;
     }
   }
   const off = document.createElement('canvas'); off.width = width; off.height = height;
   off.getContext('2d').putImageData(image, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.imageSmoothingEnabled = false;
+  ctx.imageSmoothingEnabled = true;
   ctx.drawImage(off, 0, 0, canvas.width, canvas.height);
 }
 

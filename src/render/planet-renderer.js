@@ -1,15 +1,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/controls/OrbitControls.js';
+import { mapCellIsWater, terrainColorHex } from '../systems/worldgen.js';
 
 function terrainColor(height, sea, latitude, temperature) {
-  if (height < sea) return new THREE.Color('#24465a');
-  const elevation = (height - sea) / Math.max(0.001, 1 - sea);
-  if (elevation > 0.78) return new THREE.Color('#d7ddd9');
-  if (elevation > 0.52) return new THREE.Color('#817e70');
-  if (latitude > 0.82 || temperature < -4) return new THREE.Color('#c3cbc4');
-  if (temperature > 29 && latitude < 0.44) return new THREE.Color('#b99a64');
-  if (elevation > 0.24) return new THREE.Color('#527d55');
-  return new THREE.Color('#6b9d69');
+  return new THREE.Color(terrainColorHex(height, sea, latitude, temperature));
 }
 
 function makeTerrain(map, settings) {
@@ -69,7 +63,7 @@ export class PlanetRenderer {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#07111b');
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.1, 160);
-    this.camera.position.set(0, 8.2, 0.02);
+    this.camera.position.set(0, 8.2, 3.9);
     try {
       this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'low-power', preserveDrawingBuffer: true });
     } catch (error) {
@@ -87,13 +81,14 @@ export class PlanetRenderer {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.055;
-    this.controls.minDistance = 5.2;
-    this.controls.maxDistance = 12;
+    this.controls.minDistance = 4.2;
+    this.controls.maxDistance = 16;
     this.controls.autoRotate = false;
-    this.controls.enableRotate = false;
-    this.controls.enablePan = false;
+    this.controls.enableRotate = true;
+    this.controls.enablePan = true;
     this.controls.enableZoom = true;
-    this.controls.enableRotate = false;
+    this.controls.minPolarAngle = 0.08;
+    this.controls.maxPolarAngle = Math.PI / 2.03;
     this.controls.target.set(0, 0, 0);
     this.planet = new THREE.Group();
     this.scene.add(this.planet);
@@ -137,38 +132,129 @@ export class PlanetRenderer {
   }
 
   buildOrganisms() {
-    if (this.organisms) { this.planet.remove(this.organisms); this.organisms.traverse(o => { o.geometry?.dispose?.(); if (Array.isArray(o.material)) o.material.forEach(m=>m.dispose()); else o.material?.dispose?.(); }); }
+    if (this.organisms) {
+      this.planet.remove(this.organisms);
+      this.organisms.traverse(o => { o.geometry?.dispose?.(); if (Array.isArray(o.material)) o.material.forEach(m=>m.dispose()); else o.material?.dispose?.(); });
+    }
     this.organisms = new THREE.Group(); this.planet.add(this.organisms);
+    const addBall = (group, radius, pos, material, scale=[1,1,1], segments=8) => {
+      const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius,segments,Math.max(5,segments-2)),material);
+      mesh.position.set(...pos); mesh.scale.set(...scale); group.add(mesh); return mesh;
+    };
+    const addRod = (group, a, b, radius, material) => {
+      const start = new THREE.Vector3(...a), end = new THREE.Vector3(...b), d=end.clone().sub(start);
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius*.72,radius,d.length(),5),material);
+      mesh.position.copy(start.add(end).multiplyScalar(.5)); mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize()); group.add(mesh);
+    };
     const speciesList = (this.world.species || []).filter(s => !s.extinct && (s.totalPopulation || 0) > 0);
-    const regionCount = 50;
     for (const species of speciesList) {
       const color = new THREE.Color(species.traits?.color || '#62a978');
-      const material = new THREE.MeshStandardMaterial({ color, roughness: 0.88 });
-      const dark = new THREE.MeshStandardMaterial({ color: color.clone().multiplyScalar(0.68), roughness: 0.9 });
-      for (let i=0;i<regionCount;i++) {
-        const population = species.populations?.[i] || 0; if (population < 1) continue;
-        const rx = i % 10, ry = Math.floor(i / 10);
-        const mx = Math.min(this.world.map.width-1, Math.floor(((rx+.5)/10)*this.world.map.width));
-        const my = Math.min(this.world.map.height-1, Math.floor(((ry+.5)/5)*this.world.map.height));
-        const water = this.world.map.heights[my*this.world.map.width+mx] < this.world.map.seaLevel;
-        const habitat = species.habitat || 'both'; if ((habitat==='water'&&!water)||(habitat==='land'&&water)) continue;
-        const h = this.world.map.heights[my*this.world.map.width+mx];
-        const elev = h < this.world.map.seaLevel ? 0 : (h-this.world.map.seaLevel)/Math.max(.001,1-this.world.map.seaLevel)*.72*.34;
-        const x = ((rx+.5)/10-.5)*5.6, z = (.5-(ry+.5)/5)*2.8;
-        const group = new THREE.Group();
-        const bodyGeo = species.category==='Растения' ? new THREE.ConeGeometry(.045+Math.min(.06,(species.traits?.height||.2)*.05), .12+Math.min(.25,(species.traits?.height||.2)*.2), 6) : new THREE.IcosahedronGeometry(.065,1);
-        const body = new THREE.Mesh(bodyGeo, material); body.position.y=.07; group.add(body);
-        if (species.category==='Животные' || species.category==='Разумные') {
-          const head = new THREE.Mesh(new THREE.SphereGeometry(.035,8,6),material); head.position.set(.045,.105,.01); group.add(head);
-          const limbs = Math.min(6, Math.max(0, Math.round(species.traits?.stems ?? 4)));
-          for(let k=0;k<limbs;k++){ const limb=new THREE.Mesh(new THREE.CylinderGeometry(.008,.012,.075,5),dark); limb.position.set((k-(limbs-1)/2)*.018,.025,.015); limb.rotation.z=(k%2?-.25:.25); group.add(limb); }
-        } else if (species.kind==='fungus') { const cap=new THREE.Mesh(new THREE.SphereGeometry(.075,8,5),dark); cap.scale.y=.35; cap.position.y=.13; group.add(cap); }
-        const parts = new Set(species.parts || species.traits?.bodyParts || []);
-        if (parts.has('eye')) { const eye = new THREE.Mesh(new THREE.SphereGeometry(.018,8,6), new THREE.MeshStandardMaterial({color:'#f5f0d8'})); eye.position.set(.045,.11,.05); group.add(eye); }
-        if (parts.has('shell')) { const shell = new THREE.Mesh(new THREE.SphereGeometry(.085,8,6), dark); shell.scale.set(1.1,.62,.9); shell.position.y=.12; group.add(shell); }
-        if (parts.has('fins')) for(let f=0;f<2;f++){ const fin=new THREE.Mesh(new THREE.ConeGeometry(.035,.12,5),dark); fin.position.set(f?-.07:.07,.06,f?-.06:.06); fin.rotation.z=Math.PI/2; group.add(fin); }
-        if (parts.has('fur')) for(let f=0;f<4;f++){ const tuft=new THREE.Mesh(new THREE.ConeGeometry(.018,.06,4),dark); tuft.position.set((f-1.5)*.035,.15,.02); group.add(tuft); }
-        group.position.set(x,elev+(water?-.012:0),z); this.organisms.add(group);
+      const material = new THREE.MeshStandardMaterial({ color, roughness: 0.86 });
+      const dark = new THREE.MeshStandardMaterial({ color: color.clone().multiplyScalar(0.62), roughness: 0.9 });
+      const light = new THREE.MeshStandardMaterial({ color: color.clone().lerp(new THREE.Color('#e5e2c7'),.28), roughness: .82 });
+      const eyeMat = new THREE.MeshStandardMaterial({ color: '#f3edda', roughness: .35 });
+      const isPlant = species.category === 'Растения' || species.kind === 'algae' || species.kind === 'plant';
+      const isFungus = species.kind === 'fungus';
+      const isAquatic = species.kind === 'fish' || species.kind === 'algae';
+      let points = Array.isArray(species.placedPoints) ? species.placedPoints.map(p=>({u:p.u,v:p.v})) : [];
+      if (!points.length) {
+        for (let i=0;i<(species.populations||[]).length;i++) if ((species.populations[i]||0)>0) {
+          const rx=i%10, ry=Math.floor(i/10);
+          points.push({u:(rx+.5)/10,v:(ry+.5)/5});
+        }
+      }
+      const desired = Math.min(420, Math.max(points.length, Math.ceil((species.totalPopulation||0)/120)));
+      const seeds = [...points];
+      for (let i=points.length;i<desired && seeds.length;i++) {
+        const base=seeds[i%seeds.length];
+        for(let attempt=0;attempt<5;attempt++){
+          const angle=(i*2.399963+attempt*.61), radius=.007+((i%7)*.003);
+          const candidate={u:Math.min(.999,Math.max(.001,base.u+Math.cos(angle)*radius)),v:Math.min(.999,Math.max(.001,base.v+Math.sin(angle)*radius))};
+          const mx=Math.min(this.world.map.width-1,Math.floor(candidate.u*this.world.map.width));
+          const my=Math.min(this.world.map.height-1,Math.floor(candidate.v*this.world.map.height));
+          const water=mapCellIsWater(this.world.map,mx,my);
+          if((isAquatic && !water) || (!isAquatic && species.habitat==='land' && water)) continue;
+          points.push(candidate); break;
+        }
+      }
+      for (let index=0;index<Math.min(points.length,420);index++) {
+        const point=points[index];
+        const mx=Math.min(this.world.map.width-1,Math.floor(point.u*this.world.map.width));
+        const my=Math.min(this.world.map.height-1,Math.floor(point.v*this.world.map.height));
+        const water=mapCellIsWater(this.world.map,mx,my);
+        if((isAquatic && !water) || (!isAquatic && species.habitat==='land' && water)) continue;
+        if((species.kind==='algae' || species.kind==='fish') && !water) continue;
+        const h=this.world.map.heights[my*this.world.map.width+mx];
+        const elev=water ? -.035 : ((h-this.world.map.seaLevel)/Math.max(.001,1-this.world.map.seaLevel))*(this.world.settings.relief??.72)*.34-.02;
+        const x=(point.u-.5)*5.6, z=(.5-point.v)*2.8;
+        const group=new THREE.Group();
+        const size=THREE.MathUtils.clamp(Number(species.traits?.bodySize ?? species.traits?.height ?? .3),.08,1);
+        if (species.kind==='algae') {
+          const morphology=species.traits?.morphology||'filament';
+          const stemCount=morphology==='kelp'?3:morphology==='colony'?5:2;
+          for(let k=0;k<stemCount;k++){
+            const px=(k-(stemCount-1)/2)*.045;
+            addRod(group,[px,0,0],[px+Math.sin(k)*.025,.16+size*.08,0],morphology==='kelp'?.018:.009,material);
+            addBall(group,.025,[px-.025,.07,0],light,[1.8,.32,.7],6);
+            addBall(group,.022,[px+.026,.12,0],dark,[1.8,.3,.7],6);
+          }
+        } else if (species.kind==='plant') {
+          const top=.11+Number(species.traits?.height||.4)*.2;
+          addRod(group,[0,0,0],[0,top,0],.018+size*.012,dark);
+          const leaves=Math.max(2,Math.min(8,Math.round((species.traits?.leafArea||.4)*8)));
+          for(let k=0;k<leaves;k++){
+            const side=k%2?1:-1, y=.04+(k/leaves)*top;
+            addBall(group,.035,[side*.04,y,0],material,[1.6,.42,.65],6);
+          }
+        } else if (isFungus) {
+          addRod(group,[0,0,0],[0,.1+size*.05,0],.02,light);
+          addBall(group,.065+Number(species.traits?.capSize||.4)*.035,[0,.14+size*.05,0],material,[1.3,.48,1],8);
+        } else if (species.kind==='worm') {
+          const segments=4+Math.round(size*3);
+          for(let k=0;k<segments;k++) addBall(group,.027,[(k-(segments-1)/2)*.035,.035+Math.sin(k*.5)*.008,0],k%2?material:light,[1.2,.72,.8],6);
+          addBall(group,.028,[.09,.04,0],material,[1.1,.9,.9],6);
+        } else if (species.kind==='fish') {
+          addBall(group,.07,[0,.075,0],material,[1.55,.72,.68],8);
+          const tail=new THREE.Mesh(new THREE.ConeGeometry(.045,.1,5),dark); tail.position.set(-.12,.075,0); tail.rotation.z=Math.PI/2; group.add(tail);
+          const fin=new THREE.Mesh(new THREE.ConeGeometry(.035,.075,5),light); fin.position.set(0,.13,0); group.add(fin);
+        } else if (species.kind==='bird') {
+          addBall(group,.065,[-.015,.1,0],material,[1.45,.85,.78],8);
+          addBall(group,.04,[.075,.14,.008],light,[.9,.95,.85],7);
+          const beak=new THREE.Mesh(new THREE.ConeGeometry(.026,.09,5),dark); beak.position.set(.12,.13,.015); beak.rotation.z=-Math.PI/2; group.add(beak);
+          for(const side of [-1,1]) {
+            addBall(group,.07,[-.015,.12,side*.06],light,[1.35,.18,.48],6);
+            addRod(group,[.015,.06,side*.025],[.015,.008,side*.025],.008,dark);
+          }
+        } else if (species.kind==='insect') {
+          addBall(group,.042,[-.025,.055,0],dark,[1.3,.65,.7],7);
+          addBall(group,.03,[.045,.065,0],material,[1,.8,.8],7);
+          const legs=Math.max(4,Math.min(8,Math.round(species.traits?.legCount||6)));
+          for(let k=0;k<legs;k++){const side=k%2?1:-1, x=-.05+Math.floor(k/2)*.045; addRod(group,[x,.04,0],[x+side*.035,.005,.015],.005,dark);}
+          if((species.parts||[]).includes('antennae')) for(let k=0;k<2;k++) addRod(group,[.06,.08,0],[.075+(k?.02:-.02),.13,.02],.003,dark);
+        } else {
+          addBall(group,.065,[0,.075,0],material,[1.3,.8,.8],8);
+          addBall(group,.035,[.06,.11,.015],light,[1,.9,.9],7);
+          const limbs=Math.max(2,Math.min(4,Math.round(species.traits?.legCount||species.traits?.stems||4)));
+          for(let k=0;k<limbs;k++){const xx=(k-(limbs-1)/2)*.045; addRod(group,[xx,.05,0],[xx-.01,.005,.012],.007,dark);}
+        }
+        const parts=new Set(species.parts||[]);
+        if(parts.has('beak')) { const beak=new THREE.Mesh(new THREE.ConeGeometry(.025,.1,5),dark); beak.position.set(.12,.13,.03); beak.rotation.z=-Math.PI/2; group.add(beak); }
+        if(parts.has('wings')||parts.has('feathers')) for(const side of [-1,1]) addBall(group,.055,[-.02,.13,side*.065],light,[1.5,.22,.4],6);
+        if(parts.has('exoskeleton')||parts.has('scales')) addBall(group,.075,[0,.07,-.012],dark,[1.4,.65,.85],7);
+        if(parts.has('horns')) for(const side of [-1,1]) { const horn=new THREE.Mesh(new THREE.ConeGeometry(.018,.09,5),dark); horn.position.set(.015,.19,side*.04); group.add(horn); }
+        if(parts.has('tusk')||parts.has('fangs')) for(const side of [-1,1]) { const tooth=new THREE.Mesh(new THREE.ConeGeometry(.014,.07,5),light); tooth.position.set(.095,.07,side*.025); tooth.rotation.z=Math.PI; group.add(tooth); }
+        if(parts.has('tail')) addRod(group,[-.08,.06,0],[-.18,.02,0],.014,dark);
+        if(parts.has('eyes')||parts.has('eye')) addBall(group,.012,[.09,.105,.048],eyeMat,[1,1,.7],6);
+        if(parts.has('fur')) for(let k=0;k<3;k++) addBall(group,.018,[(k-1)*.04,.13,.01],dark,[1,.7,1],6);
+        if(parts.has('fins')||parts.has('tail-fin')) for(let k=0;k<2;k++){const fin=new THREE.Mesh(new THREE.ConeGeometry(.025,.07,5),dark);fin.position.set(k?-.04:.04,.045,k?.035:-.035);fin.rotation.z=Math.PI/2;group.add(fin);}
+        const lift = 0.018;
+        const visualScale = isPlant || isFungus ? 1.55 + size * 0.28 : 1.85 + size * 0.38;
+        group.scale.setScalar(visualScale);
+        group.position.set(x,elev+lift,z);
+        // Small height differences keep multiple clicks at one point visually separable.
+        group.position.x += ((index%3)-1)*.008;
+        group.position.z += ((Math.floor(index/3)%3)-1)*.008;
+        this.organisms.add(group);
       }
     }
   }
@@ -176,8 +262,8 @@ export class PlanetRenderer {
   setAutoRotate(_enabled) {
     if (!this.controls) return;
     this.controls.autoRotate = false;
-    this.controls.enableRotate = false;
-    this.controls.enablePan = false;
+    this.controls.enableRotate = true;
+    this.controls.enablePan = true;
   }
 
   getCameraState() {
@@ -202,10 +288,10 @@ export class PlanetRenderer {
   resetCamera() {
     if (!this.camera || !this.controls) return;
     const radius = this.world.settings.radius ?? 1;
-    this.camera.position.set(0, 8.2, 0.02);
+    this.camera.position.set(0, 8.2, 3.9);
     this.controls.target.set(0, 0, 0);
-    this.controls.minDistance = 5.2;
-    this.controls.maxDistance = 12;
+    this.controls.minDistance = 4.2;
+    this.controls.maxDistance = 16;
     this.controls.update();
   }
 
@@ -231,7 +317,7 @@ export class PlanetRenderer {
   animate() {
     if (this.disposed) return;
     this.frame = requestAnimationFrame(() => this.animate());
-    // The map remains fixed in place; day/night is represented in simulation data, not camera motion.
+    // User can orbit and pan the flat terrain; no automatic camera rotation is applied.
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
   }
